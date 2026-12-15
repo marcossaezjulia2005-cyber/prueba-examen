@@ -1,0 +1,457 @@
+<!DOCTYPE html>
+<html lang="es" class="dark">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Control AGV VDA5050</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- MQTT.js sobre WebSockets para conexión real desde navegador -->
+    <script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+    <!-- Fuente Inter -->
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;600;700&display=swap" rel="stylesheet">
+    <script>
+        tailwind.config = {
+            darkMode: 'class',
+            theme: {
+                extend: {
+                    fontFamily: {
+                        sans: ['Inter', 'sans-serif'],
+                        mono: ['JetBrains Mono', 'monospace'],
+                    }
+                }
+            }
+        }
+    </script>
+</head>
+<body class="bg-zinc-950 text-zinc-100 min-h-screen flex flex-col justify-between p-4 sm:p-6 selection:bg-amber-500 selection:text-zinc-950">
+
+    <!-- Contenedor Principal -->
+    <main class="max-w-4xl w-full mx-auto space-y-6">
+
+        <!-- 1. SECCIÓN DE CONEXIÓN MQTT / VDA5050 -->
+        <section class="bg-zinc-900 border border-zinc-800 rounded-xl p-5 shadow-lg">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-zinc-800">
+                <div class="flex items-center gap-3">
+                    <span id="status-dot" class="w-3.5 h-3.5 rounded-full bg-red-500 shadow-[0_0_10px_rgba(239,68,68,0.6)] transition-colors"></span>
+                    <div>
+                        <h1 class="text-lg font-bold tracking-tight text-white">VDA5050 • Enlace AGV</h1>
+                        <p id="connection-status-text" class="text-xs font-mono text-zinc-400">DESCONECTADO</p>
+                    </div>
+                </div>
+
+                <!-- Botón Principal de Conexión -->
+                <button id="btn-connect" type="button"
+                    class="w-full sm:w-auto px-6 py-3 rounded-lg font-semibold text-sm tracking-wide uppercase transition-all bg-amber-500 hover:bg-amber-400 active:scale-[0.99] text-zinc-950 shadow-md cursor-pointer">
+                    Conectar con robot
+                </button>
+            </div>
+
+            <!-- Parámetros de Broker y Topic VDA5050 -->
+            <div class="grid grid-cols-2 sm:grid-cols-6 gap-3 pt-4">
+                <div class="col-span-2 sm:col-span-2">
+                    <label for="broker-host" class="block text-[11px] font-mono uppercase text-zinc-400 mb-1">Host Broker</label>
+                    <input id="broker-host" type="text" value="10.10.70.180"
+                        class="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-sm font-mono text-zinc-100 focus:outline-none focus:border-amber-500">
+                </div>
+                <div class="col-span-1 sm:col-span-1">
+                    <label for="tcp-port" class="block text-[11px] font-mono uppercase text-zinc-400 mb-1" title="Puerto TCP estándar del broker">Puerto TCP</label>
+                    <input id="tcp-port" type="number" value="1883" readonly
+                        class="w-full bg-zinc-950/60 border border-zinc-800/80 rounded-lg px-3 py-2 text-sm font-mono text-zinc-400 cursor-not-allowed">
+                </div>
+                <div class="col-span-1 sm:col-span-1">
+                    <label for="ws-port" class="block text-[11px] font-mono uppercase text-zinc-400 mb-1" title="Puerto WebSocket requerido por el navegador (ej. 9001, 8083 o 1883 si soporta WS)">Puerto WS</label>
+                    <input id="ws-port" type="number" value="9001"
+                        class="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-sm font-mono text-zinc-100 focus:outline-none focus:border-amber-500">
+                </div>
+                <div class="col-span-1 sm:col-span-1">
+                    <label for="vda-version" class="block text-[11px] font-mono uppercase text-zinc-400 mb-1">Versión</label>
+                    <input id="vda-version" type="text" value="v2"
+                        class="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-sm font-mono text-zinc-100 focus:outline-none focus:border-amber-500">
+                </div>
+                <div class="col-span-1 sm:col-span-1">
+                    <label for="vda-manufacturer" class="block text-[11px] font-mono uppercase text-zinc-400 mb-1">Fabricante</label>
+                    <input id="vda-manufacturer" type="text" value="manufacturer"
+                        class="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-sm font-mono text-zinc-100 focus:outline-none focus:border-amber-500">
+                </div>
+                <div class="col-span-2 sm:col-span-6">
+                    <label for="vda-serial" class="block text-[11px] font-mono uppercase text-zinc-400 mb-1">Serial Number (AGV)</label>
+                    <input id="vda-serial" type="text" value="serialNumber"
+                        class="w-full bg-zinc-950 border border-zinc-800 rounded-lg px-3 py-2 text-sm font-mono text-zinc-100 focus:outline-none focus:border-amber-500">
+                </div>
+            </div>
+
+            <!-- Notificación / Error de conexión -->
+            <div id="feedback-box" class="hidden mt-3 px-3 py-2 rounded-lg text-xs font-mono border"></div>
+        </section>
+
+        <!-- 2. LECTURA EN TIEMPO REAL (TOPIC: state) -->
+        <section class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+
+            <!-- Nivel de Batería -->
+            <div class="bg-zinc-900 border border-zinc-800 rounded-xl p-5 flex flex-col justify-between">
+                <div class="flex items-center justify-between mb-3">
+                    <span class="text-xs font-mono uppercase tracking-wider text-zinc-400">Nivel de Batería</span>
+                    <span class="text-[11px] font-mono text-zinc-500">batteryState.batteryCharge</span>
+                </div>
+                <div class="flex items-baseline gap-2">
+                    <span id="val-battery" class="text-4xl font-bold font-mono text-white">--</span>
+                    <span class="text-lg font-mono text-zinc-400">%</span>
+                </div>
+                <div class="w-full bg-zinc-950 h-2.5 rounded-full mt-4 overflow-hidden border border-zinc-800">
+                    <div id="bar-battery" class="h-full bg-emerald-500 transition-all duration-300" style="width: 0%"></div>
+                </div>
+            </div>
+
+            <!-- Estado del Robot / Modo Operativo -->
+            <div class="bg-zinc-900 border border-zinc-800 rounded-xl p-5 flex flex-col justify-between">
+                <div class="flex items-center justify-between mb-3">
+                    <span class="text-xs font-mono uppercase tracking-wider text-zinc-400">Modo Operativo</span>
+                    <span class="text-[11px] font-mono text-zinc-500">operatingMode</span>
+                </div>
+                <div>
+                    <span id="val-mode" class="inline-block px-3 py-1.5 rounded-lg text-2xl font-bold font-mono bg-zinc-950 border border-zinc-800 text-zinc-300">
+                        SIN DATOS
+                    </span>
+                </div>
+                <div class="mt-4 text-xs font-mono text-zinc-400 flex justify-between">
+                    <span>Pausa: <strong id="val-paused" class="text-zinc-200">--</strong></span>
+                    <span>Driving: <strong id="val-driving" class="text-zinc-200">--</strong></span>
+                </div>
+            </div>
+
+            <!-- Estado de Ejecución de Órdenes -->
+            <div class="bg-zinc-900 border border-zinc-800 rounded-xl p-5 flex flex-col justify-between">
+                <div class="flex items-center justify-between mb-3">
+                    <span class="text-xs font-mono uppercase tracking-wider text-zinc-400">Ejecución de Órdenes</span>
+                    <span class="text-[11px] font-mono text-zinc-500">orderId / actionStates</span>
+                </div>
+                <div class="space-y-2 font-mono text-sm">
+                    <div class="flex justify-between items-center bg-zinc-950 px-3 py-2 rounded-lg border border-zinc-800/80">
+                        <span class="text-zinc-400 text-xs">Estado:</span>
+                        <span id="val-order-status" class="font-bold text-amber-400">SIN DATOS</span>
+                    </div>
+                    <div class="flex justify-between items-center px-1 text-xs">
+                        <span class="text-zinc-400">Order ID:</span>
+                        <span id="val-order-id" class="text-zinc-200 truncate max-w-[180px]">--</span>
+                    </div>
+                    <div class="flex justify-between items-center px-1 text-xs">
+                        <span class="text-zinc-400">Update ID:</span>
+                        <span id="val-order-update" class="text-zinc-200">--</span>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Coordenadas Actuales -->
+            <div class="bg-zinc-900 border border-zinc-800 rounded-xl p-5 flex flex-col justify-between">
+                <div class="flex items-center justify-between mb-3">
+                    <span class="text-xs font-mono uppercase tracking-wider text-zinc-400">Coordenadas Actuales</span>
+                    <span class="text-[11px] font-mono text-zinc-500">agvPosition</span>
+                </div>
+                <div class="grid grid-cols-3 gap-2 font-mono">
+                    <div class="bg-zinc-950 border border-zinc-800/80 rounded-lg p-2.5 text-center">
+                        <span class="block text-[10px] text-zinc-500">X (m)</span>
+                        <span id="val-pos-x" class="text-base font-bold text-white">--</span>
+                    </div>
+                    <div class="bg-zinc-950 border border-zinc-800/80 rounded-lg p-2.5 text-center">
+                        <span class="block text-[10px] text-zinc-500">Y (m)</span>
+                        <span id="val-pos-y" class="text-base font-bold text-white">--</span>
+                    </div>
+                    <div class="bg-zinc-950 border border-zinc-800/80 rounded-lg p-2.5 text-center">
+                        <span class="block text-[10px] text-zinc-500">Theta (rad)</span>
+                        <span id="val-pos-theta" class="text-base font-bold text-white">--</span>
+                    </div>
+                </div>
+                <div class="mt-3 text-xs font-mono text-zinc-400 flex justify-between px-1">
+                    <span>Map ID:</span>
+                    <span id="val-map-id" class="text-zinc-200 truncate max-w-[200px]">--</span>
+                </div>
+            </div>
+
+        </section>
+
+        <!-- 3. CONTROL DE PLATAFORMA (TOPIC: instantActions) -->
+        <section class="bg-zinc-900 border border-zinc-800 rounded-xl p-5">
+            <div class="flex items-center justify-between mb-4">
+                <span class="text-xs font-mono uppercase tracking-wider text-zinc-400">Control de Plataforma (instantActions)</span>
+                <span id="last-action-sent" class="text-xs font-mono text-zinc-500">Sin comandos enviados</span>
+            </div>
+
+            <div class="grid grid-cols-2 gap-4">
+                <!-- Botón Flecha Arriba: Elevación -->
+                <button id="btn-lift-up" type="button" disabled
+                    class="group flex flex-col items-center justify-center gap-2 py-6 px-4 rounded-xl border border-zinc-700 bg-zinc-950 hover:bg-zinc-800 hover:border-amber-500 active:scale-[0.98] disabled:opacity-40 disabled:pointer-events-none transition-all cursor-pointer">
+                    <svg class="w-12 h-12 text-amber-500 group-hover:text-amber-400 transition-transform group-hover:-translate-y-0.5" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M5 15l7-7 7 7" />
+                    </svg>
+                    <span class="text-sm font-bold uppercase tracking-wider text-zinc-100">Elevar Plataforma</span>
+                </button>
+
+                <!-- Botón Flecha Abajo: Descenso -->
+                <button id="btn-lift-down" type="button" disabled
+                    class="group flex flex-col items-center justify-center gap-2 py-6 px-4 rounded-xl border border-zinc-700 bg-zinc-950 hover:bg-zinc-800 hover:border-amber-500 active:scale-[0.98] disabled:opacity-40 disabled:pointer-events-none transition-all cursor-pointer">
+                    <svg class="w-12 h-12 text-amber-500 group-hover:text-amber-400 transition-transform group-hover:translate-y-0.5" fill="none" stroke="currentColor" stroke-width="2.5" viewBox="0 0 24 24">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7" />
+                    </svg>
+                    <span class="text-sm font-bold uppercase tracking-wider text-zinc-100">Descender Plataforma</span>
+                </button>
+            </div>
+        </section>
+
+    </main>
+
+    <!-- Pie minimalista con topics activos -->
+    <footer class="max-w-4xl w-full mx-auto pt-4 text-[11px] font-mono text-zinc-500 flex flex-col sm:flex-row justify-between gap-1">
+        <span id="footer-sub-topic">SUB: uagv/v2/manufacturer/serialNumber/state</span>
+        <span id="footer-pub-topic">PUB: uagv/v2/manufacturer/serialNumber/instantActions</span>
+    </footer>
+
+    <script>
+        // Estado de la conexión MQTT
+        let client = null;
+        let isConnected = false;
+        let headerIdCounter = 1;
+
+        // Referencias DOM
+        const btnConnect = document.getElementById('btn-connect');
+        const statusDot = document.getElementById('status-dot');
+        const statusText = document.getElementById('connection-status-text');
+        const feedbackBox = document.getElementById('feedback-box');
+
+        const inputHost = document.getElementById('broker-host');
+        const inputWsPort = document.getElementById('ws-port');
+        const inputVersion = document.getElementById('vda-version');
+        const inputManufacturer = document.getElementById('vda-manufacturer');
+        const inputSerial = document.getElementById('vda-serial');
+
+        const btnLiftUp = document.getElementById('btn-lift-up');
+        const btnLiftDown = document.getElementById('btn-lift-down');
+        const lastActionSent = document.getElementById('last-action-sent');
+
+        const footerSubTopic = document.getElementById('footer-sub-topic');
+        const footerPubTopic = document.getElementById('footer-pub-topic');
+
+        // Construye la base del topic VDA5050: uagv/{majorVersion}/{manufacturer}/{serialNumber}
+        function getBaseTopic() {
+            const ver = inputVersion.value.trim() || 'v2';
+            const mfg = inputManufacturer.value.trim() || 'manufacturer';
+            const sn = inputSerial.value.trim() || 'serialNumber';
+            return `uagv/${ver}/${mfg}/${sn}`;
+        }
+
+        // Actualiza la vista previa de topics en el pie
+        function updateTopicLabels() {
+            const base = getBaseTopic();
+            footerSubTopic.textContent = `SUB: ${base}/state`;
+            footerPubTopic.textContent = `PUB: ${base}/instantActions`;
+        }
+
+        [inputVersion, inputManufacturer, inputSerial].forEach(el => {
+            el.addEventListener('input', updateTopicLabels);
+        });
+
+        // Muestra mensajes de estado/error sin usar alert()
+        function showFeedback(msg, type = 'info') {
+            feedbackBox.textContent = msg;
+            feedbackBox.classList.remove('hidden', 'bg-red-950/60', 'border-red-800', 'text-red-300', 'bg-emerald-950/60', 'border-emerald-800', 'text-emerald-300', 'bg-zinc-950', 'border-zinc-800', 'text-zinc-300');
+            if (type === 'error') {
+                feedbackBox.classList.add('bg-red-950/60', 'border-red-800', 'text-red-300');
+            } else if (type === 'success') {
+                feedbackBox.classList.add('bg-emerald-950/60', 'border-emerald-800', 'text-emerald-300');
+            } else {
+                feedbackBox.classList.add('bg-zinc-950', 'border-zinc-800', 'text-zinc-300');
+            }
+        }
+
+        // Actualiza la UI según el estado de conexión
+        function setConnectedUI(connected) {
+            isConnected = connected;
+            btnLiftUp.disabled = !connected;
+            btnLiftDown.disabled = !connected;
+
+            // Bloquear edición de parámetros mientras está conectado
+            [inputHost, inputWsPort, inputVersion, inputManufacturer, inputSerial].forEach(el => {
+                el.disabled = connected;
+            });
+
+            if (connected) {
+                statusDot.className = 'w-3.5 h-3.5 rounded-full bg-emerald-500 shadow-[0_0_10px_rgba(16,185,129,0.7)] transition-colors';
+                statusText.textContent = `CONECTADO (${inputHost.value}:${inputWsPort.value})`;
+                statusText.className = 'text-xs font-mono text-emerald-400';
+                btnConnect.textContent = 'Desconectar';
+                btnConnect.className = 'w-full sm:w-auto px-6 py-3 rounded-lg font-semibold text-sm tracking-wide uppercase transition-all bg-zinc-800 hover:bg-red-900/80 text-zinc-100 border border-zinc-700 cursor-pointer';
+            } else {
+                statusDot.className = 'w-3.5 h-3.5 rounded-full bg-red-500 shadow-[0_0_10px_rgba(239,68,68,0.6)] transition-colors';
+                statusText.textContent = 'DESCONECTADO';
+                statusText.className = 'text-xs font-mono text-zinc-400';
+                btnConnect.textContent = 'Conectar con robot';
+                btnConnect.className = 'w-full sm:w-auto px-6 py-3 rounded-lg font-semibold text-sm tracking-wide uppercase transition-all bg-amber-500 hover:bg-amber-400 active:scale-[0.99] text-zinc-950 shadow-md cursor-pointer';
+            }
+        }
+
+        // Conectar / Desconectar del Broker MQTT
+        btnConnect.addEventListener('click', () => {
+            if (isConnected && client) {
+                client.end(true);
+                setConnectedUI(false);
+                showFeedback('Conexión cerrada manualmente.', 'info');
+                return;
+            }
+
+            const host = inputHost.value.trim();
+            const wsPort = inputWsPort.value.trim();
+
+            if (!host || !wsPort) {
+                showFeedback('Especifica el host y el puerto WebSocket del broker MQTT.', 'error');
+                return;
+            }
+
+            // Los navegadores requieren WebSockets (ws://) para comunicarse con MQTT
+            const brokerUrl = `ws://${host}:${wsPort}/mqtt`;
+            const stateTopic = `${getBaseTopic()}/state`;
+
+            statusText.textContent = `CONECTANDO A ${host}:${wsPort}...`;
+            statusText.className = 'text-xs font-mono text-amber-400';
+
+            try {
+                client = mqtt.connect(brokerUrl, {
+                    clientId: `vda5050_hmi_${Math.random().toString(16).substring(2, 8)}`,
+                    clean: true,
+                    connectTimeout: 5000,
+                    reconnectPeriod: 3000
+                });
+
+                client.on('connect', () => {
+                    setConnectedUI(true);
+                    showFeedback(`Conectado al broker ${host} (TCP 1883 / WS ${wsPort}). Suscrito a ${stateTopic}`, 'success');
+                    client.subscribe(stateTopic, { qos: 0 }, (err) => {
+                        if (err) {
+                            showFeedback(`Error al suscribir a ${stateTopic}: ${err.message}`, 'error');
+                        }
+                    });
+                });
+
+                client.on('message', (topic, payload) => {
+                    if (topic === stateTopic) {
+                        parseVda5050State(payload.toString());
+                    }
+                });
+
+                client.on('error', (err) => {
+                    showFeedback(`Error MQTT: ${err.message}. Verifica que el broker en ${host} tenga listener WebSockets activo en el puerto ${wsPort}.`, 'error');
+                });
+
+                client.on('close', () => {
+                    if (isConnected) {
+                        setConnectedUI(false);
+                        showFeedback('Conexión perdida con el broker MQTT.', 'error');
+                    }
+                });
+
+            } catch (e) {
+                showFeedback(`Error iniciando cliente MQTT: ${e.message}`, 'error');
+                setConnectedUI(false);
+            }
+        });
+
+        // Procesa el JSON del mensaje VDA5050 "state"
+        function parseVda5050State(rawJson) {
+            try {
+                const state = JSON.parse(rawJson);
+
+                // 1. Batería
+                if (state.batteryState && typeof state.batteryState.batteryCharge === 'number') {
+                    const charge = Math.max(0, Math.min(100, state.batteryState.batteryCharge));
+                    document.getElementById('val-battery').textContent = charge.toFixed(1);
+                    const bar = document.getElementById('bar-battery');
+                    bar.style.width = `${charge}%`;
+                    bar.className = `h-full transition-all duration-300 ${charge < 20 ? 'bg-red-500' : charge < 50 ? 'bg-amber-500' : 'bg-emerald-500'}`;
+                }
+
+                // 2. Modo Operativo y estado general
+                if (state.operatingMode) {
+                    const modeEl = document.getElementById('val-mode');
+                    modeEl.textContent = state.operatingMode;
+                    if (state.operatingMode === 'AUTOMATIC') {
+                        modeEl.className = 'inline-block px-3 py-1.5 rounded-lg text-2xl font-bold font-mono bg-emerald-950/60 border border-emerald-700 text-emerald-400';
+                    } else if (state.operatingMode === 'MANUAL') {
+                        modeEl.className = 'inline-block px-3 py-1.5 rounded-lg text-2xl font-bold font-mono bg-amber-950/60 border border-amber-700 text-amber-400';
+                    } else {
+                        modeEl.className = 'inline-block px-3 py-1.5 rounded-lg text-2xl font-bold font-mono bg-zinc-950 border border-zinc-700 text-zinc-200';
+                    }
+                }
+                document.getElementById('val-paused').textContent = typeof state.paused === 'boolean' ? (state.paused ? 'SÍ' : 'NO') : '--';
+                document.getElementById('val-driving').textContent = typeof state.driving === 'boolean' ? (state.driving ? 'SÍ' : 'NO') : '--';
+
+                // 3. Ejecución de Órdenes
+                const orderId = state.orderId || '';
+                document.getElementById('val-order-id').textContent = orderId || 'Ninguna';
+                document.getElementById('val-order-update').textContent = typeof state.orderUpdateId === 'number' ? state.orderUpdateId : '--';
+
+                let execStatus = 'IDLE (SIN ORDEN)';
+                if (Array.isArray(state.actionStates) && state.actionStates.length > 0) {
+                    const activeAction = state.actionStates.find(a => a.actionStatus === 'RUNNING' || a.actionStatus === 'INITIALIZING' || a.actionStatus === 'PAUSED')
+                        || state.actionStates[state.actionStates.length - 1];
+                    execStatus = `${activeAction.actionType || 'ACCIÓN'}: ${activeAction.actionStatus}`;
+                } else if (orderId) {
+                    const hasPendingNodes = Array.isArray(state.nodeStates) && state.nodeStates.some(n => !n.released);
+                    execStatus = state.driving ? 'EN EJECUCIÓN' : (hasPendingNodes ? 'EN CURSO' : 'ACTIVA / FIN');
+                }
+                document.getElementById('val-order-status').textContent = execStatus;
+
+                // 4. Coordenadas Actuales (agvPosition)
+                if (state.agvPosition) {
+                    document.getElementById('val-pos-x').textContent = typeof state.agvPosition.x === 'number' ? state.agvPosition.x.toFixed(3) : '--';
+                    document.getElementById('val-pos-y').textContent = typeof state.agvPosition.y === 'number' ? state.agvPosition.y.toFixed(3) : '--';
+                    document.getElementById('val-pos-theta').textContent = typeof state.agvPosition.theta === 'number' ? state.agvPosition.theta.toFixed(3) : '--';
+                    document.getElementById('val-map-id').textContent = state.agvPosition.mapId || '--';
+                }
+
+            } catch (err) {
+                console.error('Error parseando payload VDA5050 state:', err);
+            }
+        }
+
+        // Publica una acción instantánea VDA5050 para elevar o descender la plataforma
+        function sendPlatformAction(actionType) {
+            if (!client || !isConnected) return;
+
+            const topic = `${getBaseTopic()}/instantActions`;
+            const now = new Date().toISOString();
+            const actionId = `${actionType}_${Date.now()}`;
+
+            const payload = {
+                headerId: headerIdCounter++,
+                timestamp: now,
+                version: "2.0.0",
+                manufacturer: inputManufacturer.value.trim() || "manufacturer",
+                serialNumber: inputSerial.value.trim() || "serialNumber",
+                actions: [
+                    {
+                        actionType: actionType,
+                        actionId: actionId,
+                        blockingType: "HARD"
+                    }
+                ]
+            };
+
+            client.publish(topic, JSON.stringify(payload), { qos: 0 }, (err) => {
+                if (err) {
+                    showFeedback(`Error enviando ${actionType}: ${err.message}`, 'error');
+                } else {
+                    const hora = new Date().toLocaleTimeString('es-ES');
+                    lastActionSent.textContent = `Enviado: ${actionType} (${hora})`;
+                    lastActionSent.className = 'text-xs font-mono text-amber-400';
+                }
+            });
+        }
+
+        // Eventos de los botones de plataforma
+        btnLiftUp.addEventListener('click', () => sendPlatformAction('lift'));
+        btnLiftDown.addEventListener('click', () => sendPlatformAction('lower'));
+
+        // Inicializar etiquetas
+        updateTopicLabels();
+    </script>
+</body>
+</html>
