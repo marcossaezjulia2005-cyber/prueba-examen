@@ -84,6 +84,14 @@ class TestVDA5050HMIApp(unittest.TestCase):
         self.app._clear_trail()
         self.assertEqual(self.app.trail_points, [])
 
+    def test_default_base_topic_and_visualization(self):
+        self.assertEqual(self.app._get_base_topic(), "VDA/V2.0.0/T300/001/robot")
+        self.app._update_from_vda5050_visualization({
+            "agvPosition": {"x": 0.0425, "y": -0.0251, "theta": 0.026, "mapId": "0#0#MapaEquipo04"}
+        })
+        self.assertEqual(self.app.var_map_id.get(), "0#0#MapaEquipo04")
+        self.assertEqual(self.app.var_pos_x.get(), "0.043 m")
+
 
 if __name__ == "__main__":
     unittest.main()

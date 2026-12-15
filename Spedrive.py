@@ -56,10 +56,11 @@ class VDA5050HMIApp:
         # Variables de configuración de conexión
         self.var_host = tk.StringVar(value="10.10.70.180")
         self.var_port = tk.IntVar(value=1883)
-        self.var_interface = tk.StringVar(value="uagv")
-        self.var_version = tk.StringVar(value="v2")
-        self.var_manufacturer = tk.StringVar(value="RobotManufacturer")
-        self.var_serial = tk.StringVar(value="AGV-001")
+        self.var_interface = tk.StringVar(value="VDA")
+        self.var_version = tk.StringVar(value="V2.0.0")
+        self.var_manufacturer = tk.StringVar(value="T300")
+        self.var_serial = tk.StringVar(value="001")
+        self.var_subprefix = tk.StringVar(value="robot")
         self.var_user = tk.StringVar(value="")
         self.var_pass = tk.StringVar(value="")
         self.var_action_mode = tk.StringVar(value="pick/drop")
@@ -203,12 +204,13 @@ class VDA5050HMIApp:
 
         # Fila 1: Broker IP, Puerto, Tópicos VDA5050
         fields = [
-            ("Broker IP:", self.var_host, 15),
-            ("Puerto:", self.var_port, 6),
-            ("Interface:", self.var_interface, 8),
-            ("Versión:", self.var_version, 5),
-            ("Fabricante:", self.var_manufacturer, 16),
-            ("Serie (Serial):", self.var_serial, 12),
+            ("Broker IP:", self.var_host, 14),
+            ("Puerto:", self.var_port, 5),
+            ("Interface:", self.var_interface, 6),
+            ("Versión:", self.var_version, 7),
+            ("Fabricante:", self.var_manufacturer, 8),
+            ("Serie:", self.var_serial, 7),
+            ("Prefijo:", self.var_subprefix, 7),
         ]
         for idx, (label_txt, var, width) in enumerate(fields):
             tk.Label(
@@ -279,7 +281,7 @@ class VDA5050HMIApp:
             pady=4,
             cursor="hand2",
         )
-        self.btn_connect.grid(row=1, column=9, columnspan=3, sticky="e", pady=(8, 0))
+        self.btn_connect.grid(row=1, column=11, columnspan=3, sticky="e", pady=(8, 0))
 
         # --- CONTENEDOR PRINCIPAL (3 COLUMNAS) ---
         main_grid = tk.Frame(self.root, bg="#0f172a")
@@ -562,11 +564,13 @@ class VDA5050HMIApp:
         parent.columnconfigure(1, weight=1)
 
     def _get_base_topic(self) -> str:
-        iface = self.var_interface.get().strip() or "uagv"
-        ver = self.var_version.get().strip() or "v2"
-        manu = self.var_manufacturer.get().strip() or "RobotManufacturer"
-        serial = self.var_serial.get().strip() or "AGV-001"
-        return f"{iface}/{ver}/{manu}/{serial}"
+        iface = self.var_interface.get().strip() or "VDA"
+        ver = self.var_version.get().strip() or "V2.0.0"
+        manu = self.var_manufacturer.get().strip() or "T300"
+        serial = self.var_serial.get().strip() or "001"
+        sub = self.var_subprefix.get().strip().strip("/")
+        base = f"{iface}/{ver}/{manu}/{serial}"
+        return f"{base}/{sub}" if sub else base
 
     def _log(self, msg: str, level: str = "INFO"):
         ts = datetime.now().strftime("%H:%M:%S.%f")[:-3]
@@ -625,6 +629,7 @@ class VDA5050HMIApp:
             self.client.on_disconnect = self._on_mqtt_disconnect
             self.client.on_message = self._on_mqtt_message
 
+            self._active_base_topic = self._get_base_topic()
             self._log(f"Conectando al broker MQTT {host}:{port}...", "MQTT")
             self.var_conn_status.set("CONECTANDO...")
             self.lbl_conn_badge.configure(bg="#854d0e", fg="#fef08a")
@@ -656,11 +661,12 @@ class VDA5050HMIApp:
     def _on_mqtt_connect(self, client, userdata, flags, reason_code, properties=None):
         rc = reason_code.value if hasattr(reason_code, "value") else reason_code
         if rc == 0:
-            base = self._get_base_topic()
+            base = getattr(self, "_active_base_topic", "VDA/V2.0.0/T300/001/robot")
             state_topic = f"{base}/state"
             conn_topic = f"{base}/connection"
-            client.subscribe([(state_topic, 0), (conn_topic, 1)])
-            self.ui_queue.put(("CONNECTED", state_topic))
+            vis_topic = f"{base}/visualization"
+            client.subscribe([(state_topic, 0), (conn_topic, 1), (vis_topic, 0)])
+            self.ui_queue.put(("CONNECTED", f"{base}/{{state,connection,visualization}}"))
         else:
             self.ui_queue.put(("CONN_FAIL", f"Código rechazo broker: {rc}"))
 
@@ -934,20 +940,31 @@ class VDA5050HMIApp:
         # 4. Coordenadas Actuales (agvPosition)
         pos = state.get("agvPosition", {})
         if pos:
-            self.robot_x = float(pos.get("x", 0.0))
-            self.robot_y = float(pos.get("y", 0.0))
-            self.robot_theta = float(pos.get("theta", 0.0))
-            deg = math.degrees(self.robot_theta)
+            self._update_agv_position(pos)
 
-            self.var_pos_x.set(f"{self.robot_x:.3f} m")
-            self.var_pos_y.set(f"{self.robot_y:.3f} m")
-            self.var_pos_theta.set(f"{deg:.1f}° ({self.robot_theta:.2f} rad)")
-            self.var_map_id.set(pos.get("mapId", "default_map"))
+    def _update_agv_position(self, pos: dict):
+        """Actualiza coordenadas X, Y, Theta, mapId y redibuja el radar 2D."""
+        self.robot_x = float(pos.get("x", 0.0))
+        self.robot_y = float(pos.get("y", 0.0))
+        self.robot_theta = float(pos.get("theta", 0.0))
+        deg = math.degrees(self.robot_theta)
 
-            self.trail_points.append((self.robot_x, self.robot_y))
-            if len(self.trail_points) > 60:
-                self.trail_points.pop(0)
-            self._draw_radar()
+        self.var_pos_x.set(f"{self.robot_x:.3f} m")
+        self.var_pos_y.set(f"{self.robot_y:.3f} m")
+        self.var_pos_theta.set(f"{deg:.1f}° ({self.robot_theta:.2f} rad)")
+        self.var_map_id.set(pos.get("mapId", "default_map"))
+
+        self.trail_points.append((self.robot_x, self.robot_y))
+        if len(self.trail_points) > 60:
+            self.trail_points.pop(0)
+        self._draw_radar()
+
+    def _update_from_vda5050_visualization(self, vis: dict):
+        """Actualiza la posición en tiempo real desde .../visualization."""
+        self.var_last_update.set(f"Último /visualization: {datetime.now().strftime('%H:%M:%S')}")
+        pos = vis.get("agvPosition", {})
+        if pos:
+            self._update_agv_position(pos)
 
     def _zoom_radar(self, factor: float):
         self.radar_scale = max(2.0, min(80.0, self.radar_scale * factor))
@@ -1029,6 +1046,8 @@ class VDA5050HMIApp:
                         self._update_from_vda5050_state(payload)
                     elif topic.endswith("/connection"):
                         self._update_from_vda5050_connection(payload)
+                    elif topic.endswith("/visualization"):
+                        self._update_from_vda5050_visualization(payload)
                 elif event == "LOG":
                     msg, lvl = data
                     self._log(msg, lvl)
