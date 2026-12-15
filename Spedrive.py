@@ -89,6 +89,7 @@ class VDA5050HMIApp:
         self.var_order_id = tk.StringVar(value="Sin orden activa")
         self.var_order_update = tk.StringVar(value="0")
         self.var_last_node = tk.StringVar(value="--")
+        self.var_fork_height = tk.StringVar(value="--")
 
         # Coordenadas
         self.var_pos_x = tk.StringVar(value="0.000 m")
@@ -343,7 +344,7 @@ class VDA5050HMIApp:
         card_lift = self._create_card(main_grid, "🏗️ CONTROL DE PLATAFORMA (instantActions)", 0, 2)
 
         mode_row = tk.Frame(card_lift, bg="#1e293b")
-        mode_row.pack(fill="x", pady=(2, 8))
+        mode_row.pack(fill="x", pady=(2, 6))
         tk.Label(mode_row, text="Acción VDA5050:", bg="#1e293b", fg="#94a3b8", font=("Segoe UI", 9)).pack(side="left")
         combo_action = ttk.Combobox(
             mode_row,
@@ -353,6 +354,10 @@ class VDA5050HMIApp:
             width=16,
         )
         combo_action.pack(side="right")
+
+        fork_row = tk.Frame(card_lift, bg="#1e293b")
+        fork_row.pack(fill="x", pady=(0, 6))
+        self._add_kv_row(fork_row, "Altura plataforma (forkHeight):", self.var_fork_height, 0)
 
         btn_frame = tk.Frame(card_lift, bg="#1e293b")
         btn_frame.pack(fill="both", expand=True, pady=4)
@@ -399,8 +404,13 @@ class VDA5050HMIApp:
             ("▶ Reanudar", "#0369a1", lambda: self._send_instant_action("stopPause", "Reanudar AGV")),
             ("✖ Cancelar", "#991b1b", lambda: self._send_instant_action("cancelOrder", "Cancelar orden activa")),
             ("✉ Orden...", "#6d28d9", self._open_order_dialog),
+            ("ℹ Factsheet", "#0f766e", lambda: self._send_instant_action("factsheetRequest", "Solicitar factsheet", blocking_type="NONE")),
+            ("🔒 Lock", "#334155", lambda: self._send_instant_action("lockWheel", "Bloquear motores")),
+            ("🔓 Unlock", "#334155", lambda: self._send_instant_action("unlockWheel", "Desbloquear motores")),
+            ("🗺 Mapa...", "#1d4ed8", self._open_switch_map_dialog),
         ]
-        for col_idx, (txt, color, cmd) in enumerate(ops_buttons):
+        for idx, (txt, color, cmd) in enumerate(ops_buttons):
+            r_idx, c_idx = divmod(idx, 4)
             tk.Button(
                 ops_frame,
                 text=txt,
@@ -409,9 +419,9 @@ class VDA5050HMIApp:
                 fg="white",
                 relief="flat",
                 font=("Segoe UI", 8, "bold"),
-                pady=6,
+                pady=5,
                 cursor="hand2",
-            ).grid(row=0, column=col_idx, sticky="ew", padx=(0 if col_idx == 0 else 4, 0))
+            ).grid(row=r_idx, column=c_idx, sticky="ew", padx=(0 if c_idx == 0 else 4, 0), pady=(0 if r_idx == 0 else 4, 0))
 
         # ---------------------------------------------------------
         # TARJETA 4: EJECUCIÓN DE ÓRDENES (orderId & actionStates)
@@ -665,8 +675,9 @@ class VDA5050HMIApp:
             state_topic = f"{base}/state"
             conn_topic = f"{base}/connection"
             vis_topic = f"{base}/visualization"
-            client.subscribe([(state_topic, 0), (conn_topic, 1), (vis_topic, 0)])
-            self.ui_queue.put(("CONNECTED", f"{base}/{{state,connection,visualization}}"))
+            fact_topic = f"{base}/factsheet"
+            client.subscribe([(state_topic, 0), (conn_topic, 1), (vis_topic, 0), (fact_topic, 0)])
+            self.ui_queue.put(("CONNECTED", f"{base}/{{state,connection,visualization,factsheet}}"))
         else:
             self.ui_queue.put(("CONN_FAIL", f"Código rechazo broker: {rc}"))
 
@@ -727,9 +738,8 @@ class VDA5050HMIApp:
             "actionId": action_id,
             "blockingType": blocking_type,
             "actionDescription": description,
+            "actionParameters": params if params is not None else [],
         }
-        if params:
-            action["actionParameters"] = params
 
         payload = {**self._build_vda5050_header(), "actions": [action]}
         return self._publish_vda5050("instantActions", payload, f"actionType='{action_type}' (actionId={action_id})")
@@ -742,11 +752,51 @@ class VDA5050HMIApp:
         mode = self.var_action_mode.get()
         if mode == "pick/drop":
             action_type = "pick" if direction == "UP" else "drop"
+            params = []
         else:
             action_type = "liftUp" if direction == "UP" else "liftDown"
+            params = [{"key": "direction", "value": direction}]
 
         desc = f"Comando HMI: {'Elevar' if direction == 'UP' else 'Bajar'} plataforma"
-        self._send_instant_action(action_type, desc, params=[{"key": "direction", "value": direction}])
+        self._send_instant_action(action_type, desc, params=params)
+
+    def _open_switch_map_dialog(self):
+        """Abre un diálogo para enviar instantAction switchMap con mapName."""
+        dlg = tk.Toplevel(self.root)
+        dlg.title("Cambiar Mapa (switchMap)")
+        dlg.configure(bg="#1e293b")
+        dlg.resizable(False, False)
+        dlg.transient(self.root)
+        dlg.grab_set()
+
+        v_map_name = tk.StringVar(value=self.var_map_id.get() or "default_map")
+        tk.Label(dlg, text="Nombre del mapa (mapName):", bg="#1e293b", fg="#cbd5e1", font=("Segoe UI", 9)).grid(
+            row=0, column=0, padx=12, pady=10, sticky="w"
+        )
+        tk.Entry(dlg, textvariable=v_map_name, width=24, bg="#0f172a", fg="#f8fafc", insertbackground="#f8fafc").grid(
+            row=0, column=1, padx=12, pady=10
+        )
+
+        def submit():
+            name = v_map_name.get().strip()
+            if not name:
+                messagebox.showwarning("Mapa vacío", "Introduce un mapName válido.", parent=dlg)
+                return
+            if self._send_instant_action("switchMap", f"Cambiar mapa a {name}", params=[{"key": "mapName", "value": name}]):
+                dlg.destroy()
+
+        tk.Button(
+            dlg,
+            text="CAMBIAR MAPA",
+            command=submit,
+            bg="#1d4ed8",
+            fg="white",
+            relief="flat",
+            font=("Segoe UI", 9, "bold"),
+            padx=12,
+            pady=5,
+            cursor="hand2",
+        ).grid(row=1, column=0, columnspan=2, pady=(0, 12))
 
     def _open_order_dialog(self):
         """Abre un diálogo para enviar una orden VDA 5050 básica (.../order)."""
@@ -937,7 +987,11 @@ class VDA5050HMIApp:
                 ),
             )
 
-        # 4. Coordenadas Actuales (agvPosition)
+        # 4. Coordenadas Actuales (agvPosition) y altura de plataforma (forkState)
+        fork = state.get("forkState", {})
+        if isinstance(fork, dict) and fork.get("forkHeight") is not None:
+            self.var_fork_height.set(f"{float(fork['forkHeight']):.2f} m")
+
         pos = state.get("agvPosition", {})
         if pos:
             self._update_agv_position(pos)
@@ -965,6 +1019,19 @@ class VDA5050HMIApp:
         pos = vis.get("agvPosition", {})
         if pos:
             self._update_agv_position(pos)
+
+    def _update_from_vda5050_factsheet(self, fact: dict):
+        """Registra en consola las capacidades recibidas en .../factsheet."""
+        tspec = fact.get("typeSpecification", {}) or {}
+        pspec = fact.get("physicalParameters", {}) or {}
+        agv_class = tspec.get("agvClass", "-")
+        max_load = tspec.get("maxLoadMass", "-")
+        vmax = pspec.get("speedMax", "-")
+        hmax = pspec.get("heightMax", "-")
+        self._log(
+            f"Factsheet AGV: class={agv_class}, maxLoad={max_load} kg, speedMax={vmax} m/s, heightMax={hmax} m",
+            "MQTT",
+        )
 
     def _zoom_radar(self, factor: float):
         self.radar_scale = max(2.0, min(80.0, self.radar_scale * factor))
@@ -1048,6 +1115,8 @@ class VDA5050HMIApp:
                         self._update_from_vda5050_connection(payload)
                     elif topic.endswith("/visualization"):
                         self._update_from_vda5050_visualization(payload)
+                    elif topic.endswith("/factsheet"):
+                        self._update_from_vda5050_factsheet(payload)
                 elif event == "LOG":
                     msg, lvl = data
                     self._log(msg, lvl)

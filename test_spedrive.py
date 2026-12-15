@@ -53,6 +53,7 @@ class TestVDA5050HMIApp(unittest.TestCase):
             "orderUpdateId": 2,
             "lastNodeId": "N4",
             "actionStates": [{"actionId": "a1", "actionType": "pick", "actionStatus": "RUNNING", "resultDescription": ""}],
+            "forkState": {"forkHeight": 0.45},
             "agvPosition": {"x": 12.5, "y": -3.25, "theta": 1.5708, "mapId": "plant_1"},
         }
         self.app._update_from_vda5050_state(sample_state)
@@ -61,6 +62,7 @@ class TestVDA5050HMIApp(unittest.TestCase):
         self.assertEqual(self.app.var_op_mode.get(), "AUTOMATIC")
         self.assertEqual(self.app.var_errors_summary.get(), "1 (WARNING)")
         self.assertEqual(self.app.var_order_id.get(), "ORD-100")
+        self.assertEqual(self.app.var_fork_height.get(), "0.45 m")
         self.assertEqual(self.app.var_map_id.get(), "plant_1")
         self.assertEqual(len(self.app.trail_points), 1)
 
@@ -73,7 +75,7 @@ class TestVDA5050HMIApp(unittest.TestCase):
         self.assertTrue(topic.endswith("/instantActions"))
         payload = json.loads(raw_payload)
         self.assertEqual(payload["actions"][0]["actionType"], "pick")
-        self.assertEqual(payload["actions"][0]["actionParameters"][0]["value"], "UP")
+        self.assertEqual(payload["actions"][0]["actionParameters"], [])
 
     def test_radar_zoom_clamping_and_clear(self):
         self.app.trail_points = [(1.0, 2.0), (3.0, 4.0)]
@@ -91,6 +93,11 @@ class TestVDA5050HMIApp(unittest.TestCase):
         })
         self.assertEqual(self.app.var_map_id.get(), "0#0#MapaEquipo04")
         self.assertEqual(self.app.var_pos_x.get(), "0.043 m")
+
+        self.app._update_from_vda5050_factsheet({
+            "typeSpecification": {"agvClass": "FORKLIFT", "maxLoadMass": 300},
+            "physicalParameters": {"speedMax": 1.2, "heightMax": 1.35},
+        })
 
 
 if __name__ == "__main__":
