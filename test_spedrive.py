@@ -84,36 +84,6 @@ class TestVDA5050HMIApp(unittest.TestCase):
         self.app._clear_trail()
         self.assertEqual(self.app.trail_points, [])
 
-    def test_local_simulator_order_pause_and_cancel(self):
-        self.app.connected = False
-        self.app.client = None
-        self.app._start_simulation()
-        self.assertTrue(self.app.sim_active)
-        self.assertEqual(self.app.var_agv_conn.get(), "AGV: ONLINE")
-
-        order_payload = {
-            **self.app._build_vda5050_header(),
-            "orderId": "SIM-ORD-1",
-            "orderUpdateId": 0,
-            "nodes": [{"nodeId": "N_DEST", "sequenceId": 0, "released": True, "nodePosition": {"x": 1.0, "y": 0.0, "mapId": "sim_map"}, "actions": []}],
-            "edges": [],
-        }
-        self.assertTrue(self.app._publish_vda5050("order", order_payload, "test sim order"))
-        state = self.app.simulator.step(0.5)
-        self.assertTrue(state["driving"])
-        self.assertGreater(state["agvPosition"]["x"], 0.0)
-
-        self.app._send_instant_action("startPause", "Pausa sim")
-        state_paused = self.app.simulator.step(0.5)
-        self.assertTrue(state_paused["paused"])
-        self.assertFalse(state_paused["driving"])
-
-        self.app._send_instant_action("cancelOrder", "Cancelar sim")
-        self.assertEqual(self.app.simulator.order_id, "")
-
-        self.app._stop_simulation()
-        self.assertFalse(self.app.sim_active)
-
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,3 +1,4 @@
+
 #!/usr/bin/env python3
 """
 Interfaz HMI VDA 5050 sobre MQTT (10.10.70.180:1883)
@@ -36,123 +37,6 @@ except ImportError:
     PAHO_AVAILABLE = False
 
 
-class LocalVDA5050Simulator:
-    """Simulador local de un AGV VDA 5050 para pruebas sin broker físico."""
-
-    def __init__(self):
-        self.reset()
-
-    def reset(self):
-        self.x = 0.0
-        self.y = 0.0
-        self.theta = 0.0
-        self.battery = 92.0
-        self.voltage = 48.5
-        self.charging = False
-        self.operating_mode = "AUTOMATIC"
-        self.paused = False
-        self.driving = False
-        self.order_id = ""
-        self.order_update_id = 0
-        self.last_node_id = "home"
-        self.map_id = "default_map"
-        self.target = None
-        self.action_states = []
-
-    def handle_command(self, subtopic: str, payload: dict):
-        if subtopic == "instantActions":
-            for act in payload.get("actions", []):
-                atype = act.get("actionType", "")
-                aid = act.get("actionId", "")
-                if atype == "startPause":
-                    self.paused = True
-                    self.driving = False
-                elif atype == "stopPause":
-                    self.paused = False
-                elif atype == "cancelOrder":
-                    self.target = None
-                    self.driving = False
-                    self.order_id = ""
-                self.action_states.append({
-                    "actionId": aid,
-                    "actionType": atype,
-                    "actionStatus": "FINISHED",
-                    "resultDescription": "Simulado OK",
-                })
-                self.action_states = self.action_states[-8:]
-        elif subtopic == "order":
-            self.order_id = payload.get("orderId", "")
-            self.order_update_id = int(payload.get("orderUpdateId", 0))
-            nodes = payload.get("nodes", [])
-            if nodes:
-                node = nodes[0]
-                pos = node.get("nodePosition", {})
-                self.target = {
-                    "nodeId": node.get("nodeId", "node_1"),
-                    "x": float(pos.get("x", self.x)),
-                    "y": float(pos.get("y", self.y)),
-                    "actions": node.get("actions", []),
-                }
-                self.map_id = pos.get("mapId", self.map_id)
-
-    def step(self, dt: float = 0.25) -> dict:
-        if self.target and not self.paused:
-            dx = self.target["x"] - self.x
-            dy = self.target["y"] - self.y
-            dist = math.hypot(dx, dy)
-            if dist <= 0.15:
-                self.x = self.target["x"]
-                self.y = self.target["y"]
-                self.last_node_id = self.target["nodeId"]
-                for act in self.target.get("actions", []):
-                    self.action_states.append({
-                        "actionId": act.get("actionId", ""),
-                        "actionType": act.get("actionType", ""),
-                        "actionStatus": "FINISHED",
-                        "resultDescription": "Nodo alcanzado (Sim)",
-                    })
-                self.action_states = self.action_states[-8:]
-                self.target = None
-                self.driving = False
-            else:
-                speed = 0.8 * dt
-                self.theta = math.atan2(dy, dx)
-                step_dist = min(speed, dist)
-                self.x += (dx / dist) * step_dist
-                self.y += (dy / dist) * step_dist
-                self.driving = True
-        else:
-            self.driving = False
-
-        drain = 0.02 if self.driving else 0.004
-        self.battery = max(5.0, self.battery - drain)
-        self.voltage = 44.0 + (self.battery / 100.0) * 5.2
-
-        return {
-            "orderId": self.order_id,
-            "orderUpdateId": self.order_update_id,
-            "lastNodeId": self.last_node_id,
-            "driving": self.driving,
-            "paused": self.paused,
-            "operatingMode": self.operating_mode,
-            "safetyState": {"eStop": "NONE"},
-            "batteryState": {
-                "batteryCharge": self.battery,
-                "batteryVoltage": self.voltage,
-                "charging": self.charging,
-                "batteryHealth": 98,
-            },
-            "agvPosition": {
-                "x": self.x,
-                "y": self.y,
-                "theta": self.theta,
-                "mapId": self.map_id,
-            },
-            "actionStates": list(self.action_states),
-            "errors": [],
-        }
-
-
 class VDA5050HMIApp:
     def __init__(self, root: tk.Tk):
         self.root = root
@@ -168,9 +52,6 @@ class VDA5050HMIApp:
         self.client = None
         self.connected = False
         self.header_id_counter = 1
-        self.sim_active = False
-        self.simulator = LocalVDA5050Simulator()
-        self._sim_after_id = None
 
         # Variables de configuración de conexión
         self.var_host = tk.StringVar(value="10.10.70.180")
@@ -383,22 +264,6 @@ class VDA5050HMIApp:
             highlightbackground="#475569",
             highlightthickness=1,
         ).grid(row=1, column=3, columnspan=2, sticky="w", pady=(8, 0))
-
-        self.btn_simulate = tk.Button(
-            conn_frame,
-            text="SIMULAR AGV",
-            command=self._toggle_simulation,
-            bg="#475569",
-            fg="white",
-            activebackground="#334155",
-            activeforeground="white",
-            relief="flat",
-            font=("Segoe UI", 9, "bold"),
-            padx=12,
-            pady=4,
-            cursor="hand2",
-        )
-        self.btn_simulate.grid(row=1, column=6, columnspan=3, sticky="e", padx=(8, 6), pady=(8, 0))
 
         self.btn_connect = tk.Button(
             conn_frame,
@@ -721,50 +586,7 @@ class VDA5050HMIApp:
     # =========================================================
     # CONEXIÓN MQTT
     # =========================================================
-    def _toggle_simulation(self):
-        if self.sim_active:
-            self._stop_simulation()
-        else:
-            self._start_simulation()
-
-    def _start_simulation(self):
-        if self.connected:
-            self._disconnect_mqtt()
-        self.sim_active = True
-        self.simulator.reset()
-        self.var_conn_status.set("SIMULACIÓN LOCAL")
-        self.lbl_conn_badge.configure(bg="#6d28d9", fg="#ede9fe")
-        self.btn_simulate.configure(text="DETENER SIMULACIÓN", bg="#dc2626")
-        self._update_from_vda5050_connection({"connectionState": "ONLINE"})
-        self._log("Simulador local VDA 5050 iniciado.", "SIM")
-        self._sim_tick()
-
-    def _stop_simulation(self):
-        self.sim_active = False
-        if self._sim_after_id is not None:
-            try:
-                self.root.after_cancel(self._sim_after_id)
-            except Exception:
-                pass
-            self._sim_after_id = None
-        self.var_conn_status.set("DESCONECTADO")
-        self.lbl_conn_badge.configure(bg="#7f1d1d", fg="#fecaca")
-        self.var_agv_conn.set("AGV: DESCONOCIDO")
-        self.lbl_agv_badge.configure(bg="#334155", fg="#e2e8f0")
-        self._last_agv_conn_state = None
-        self.btn_simulate.configure(text="SIMULAR AGV", bg="#475569")
-        self._log("Simulador local detenido.", "SIM")
-
-    def _sim_tick(self):
-        if not self.sim_active:
-            return
-        state = self.simulator.step(0.25)
-        self._update_from_vda5050_state(state)
-        self._sim_after_id = self.root.after(250, self._sim_tick)
-
     def _toggle_connection(self):
-        if self.sim_active:
-            self._stop_simulation()
         if self.connected:
             self._disconnect_mqtt()
         else:
@@ -869,20 +691,15 @@ class VDA5050HMIApp:
         return header
 
     def _publish_vda5050(self, subtopic: str, payload: dict, log_summary: str) -> bool:
-        """Publica un payload JSON VDA 5050 en el subtópico indicado (o en el simulador local)."""
-        topic = f"{self._get_base_topic()}/{subtopic}"
-        if self.sim_active:
-            self.simulator.handle_command(subtopic, payload)
-            self._log(f"SIM TX [{topic}] -> {log_summary}", "TX")
-            return True
-
+        """Publica un payload JSON VDA 5050 en el subtópico indicado."""
         if not self.connected or not self.client:
             messagebox.showwarning(
                 "Sin conexión",
-                f"Conéctate primero al broker {self.var_host.get()}:{self.var_port.get()} o activa 'SIMULAR AGV'.",
+                f"Conéctate primero al broker {self.var_host.get()}:{self.var_port.get()} para enviar comandos al robot.",
             )
             return False
 
+        topic = f"{self._get_base_topic()}/{subtopic}"
         info = self.client.publish(topic, json.dumps(payload), qos=1)
         if info.rc == mqtt.MQTT_ERR_SUCCESS:
             self._log(f"TX [{topic}] -> {log_summary}", "TX")
@@ -1221,8 +1038,6 @@ class VDA5050HMIApp:
             self.root.after(100, self._process_ui_queue)
 
     def _on_close(self):
-        if self.sim_active:
-            self._stop_simulation()
         self._disconnect_mqtt()
         self.root.destroy()
 
