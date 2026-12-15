@@ -65,7 +65,10 @@ class VDA5050HMIApp:
 
         # Variables de telemetría
         self.var_conn_status = tk.StringVar(value="DESCONECTADO")
+        self.var_agv_conn = tk.StringVar(value="AGV: DESCONOCIDO")
         self.var_last_update = tk.StringVar(value="Sin datos recibidos")
+        self._last_agv_conn_state = None
+        self._last_error_signature = None
 
         # Batería
         self.var_bat_pct = tk.StringVar(value="-- %")
@@ -78,6 +81,7 @@ class VDA5050HMIApp:
         self.var_driving = tk.StringVar(value="DETENIDO")
         self.var_paused = tk.StringVar(value="NO")
         self.var_estop = tk.StringVar(value="OK (NONE)")
+        self.var_errors_summary = tk.StringVar(value="Sin errores activos")
 
         # Órdenes
         self.var_order_id = tk.StringVar(value="Sin orden activa")
@@ -95,6 +99,8 @@ class VDA5050HMIApp:
         self.robot_y = 0.0
         self.robot_theta = 0.0
         self.trail_points = []
+        self.radar_scale = 14.0
+        self.var_radar_follow = tk.BooleanVar(value=True)
 
         self._setup_styles()
         self._build_ui()
@@ -162,6 +168,17 @@ class VDA5050HMIApp:
             pady=4,
         )
         self.lbl_conn_badge.pack(side="right")
+
+        self.lbl_agv_badge = tk.Label(
+            top_bar,
+            textvariable=self.var_agv_conn,
+            bg="#334155",
+            fg="#e2e8f0",
+            font=("Segoe UI", 9, "bold"),
+            padx=10,
+            pady=4,
+        )
+        self.lbl_agv_badge.pack(side="right", padx=(0, 8))
 
         tk.Label(
             top_bar,
@@ -315,6 +332,7 @@ class VDA5050HMIApp:
         self._add_kv_row(robot_details, "Movimiento (driving):", self.var_driving, 0)
         self._add_kv_row(robot_details, "Pausado (paused):", self.var_paused, 1)
         self._add_kv_row(robot_details, "Parada Emergencia (eStop):", self.var_estop, 2)
+        self._add_kv_row(robot_details, "Alertas (errors):", self.var_errors_summary, 3)
 
         # ---------------------------------------------------------
         # TARJETA 3: CONTROL DE PLATAFORMA (ELEVACIÓN / DESCENSO)
@@ -368,6 +386,30 @@ class VDA5050HMIApp:
         )
         self.btn_lift_down.grid(row=0, column=1, sticky="nsew", padx=(6, 0))
 
+        ops_frame = tk.Frame(card_lift, bg="#1e293b")
+        ops_frame.pack(fill="x", pady=(8, 0))
+        for col_idx in range(4):
+            ops_frame.columnconfigure(col_idx, weight=1)
+
+        ops_buttons = [
+            ("⏸ Pausar", "#475569", lambda: self._send_instant_action("startPause", "Pausar AGV")),
+            ("▶ Reanudar", "#0369a1", lambda: self._send_instant_action("stopPause", "Reanudar AGV")),
+            ("✖ Cancelar", "#991b1b", lambda: self._send_instant_action("cancelOrder", "Cancelar orden activa")),
+            ("✉ Orden...", "#6d28d9", self._open_order_dialog),
+        ]
+        for col_idx, (txt, color, cmd) in enumerate(ops_buttons):
+            tk.Button(
+                ops_frame,
+                text=txt,
+                command=cmd,
+                bg=color,
+                fg="white",
+                relief="flat",
+                font=("Segoe UI", 8, "bold"),
+                pady=6,
+                cursor="hand2",
+            ).grid(row=0, column=col_idx, sticky="ew", padx=(0 if col_idx == 0 else 4, 0))
+
         # ---------------------------------------------------------
         # TARJETA 4: EJECUCIÓN DE ÓRDENES (orderId & actionStates)
         # ---------------------------------------------------------
@@ -416,6 +458,35 @@ class VDA5050HMIApp:
         self._add_kv_row(pos_grid, "Orientación θ:", self.var_pos_theta, 2)
         self._add_kv_row(pos_grid, "Mapa (mapId):", self.var_map_id, 3)
 
+        radar_bar = tk.Frame(card_pos, bg="#1e293b")
+        radar_bar.pack(fill="x", pady=(0, 4))
+        tk.Checkbutton(
+            radar_bar,
+            text="Seguir AGV",
+            variable=self.var_radar_follow,
+            command=self._draw_radar,
+            bg="#1e293b",
+            fg="#cbd5e1",
+            selectcolor="#0f172a",
+            activebackground="#1e293b",
+            activeforeground="#f8fafc",
+            font=("Segoe UI", 8),
+        ).pack(side="left")
+
+        for txt, cmd in [("Limpiar", self._clear_trail), ("-", lambda: self._zoom_radar(0.8)), ("+", lambda: self._zoom_radar(1.25))]:
+            tk.Button(
+                radar_bar,
+                text=txt,
+                command=cmd,
+                bg="#334155",
+                fg="#f8fafc",
+                relief="flat",
+                font=("Segoe UI", 8, "bold"),
+                padx=6,
+                pady=1,
+                cursor="hand2",
+            ).pack(side="right", padx=(4, 0))
+
         self.canvas_map = tk.Canvas(
             card_pos, bg="#0f172a", height=140, highlightbackground="#334155", highlightthickness=1
         )
@@ -428,13 +499,27 @@ class VDA5050HMIApp:
         )
         log_frame.pack(fill="x", padx=14, pady=(0, 12))
 
+        log_hdr = tk.Frame(log_frame, bg="#1e293b")
+        log_hdr.pack(fill="x")
         tk.Label(
-            log_frame,
+            log_hdr,
             text="CONSOLA DE MENSAJES MQTT / VDA 5050",
             bg="#1e293b",
             fg="#94a3b8",
             font=("Segoe UI", 8, "bold"),
-        ).pack(anchor="w")
+        ).pack(side="left")
+        tk.Button(
+            log_hdr,
+            text="Limpiar consola",
+            command=self._clear_log,
+            bg="#334155",
+            fg="#cbd5e1",
+            relief="flat",
+            font=("Segoe UI", 8),
+            padx=8,
+            pady=1,
+            cursor="hand2",
+        ).pack(side="right")
 
         self.txt_log = tk.Text(
             log_frame,
@@ -490,6 +575,11 @@ class VDA5050HMIApp:
         self.txt_log.see("end")
         if int(self.txt_log.index("end-1c").split(".")[0]) > 200:
             self.txt_log.delete("1.0", "2.0")
+        self.txt_log.configure(state="disabled")
+
+    def _clear_log(self):
+        self.txt_log.configure(state="normal")
+        self.txt_log.delete("1.0", "end")
         self.txt_log.configure(state="disabled")
 
     # =========================================================
@@ -556,6 +646,9 @@ class VDA5050HMIApp:
         self.connected = False
         self.var_conn_status.set("DESCONECTADO")
         self.lbl_conn_badge.configure(bg="#7f1d1d", fg="#fecaca")
+        self.var_agv_conn.set("AGV: DESCONOCIDO")
+        self.lbl_agv_badge.configure(bg="#334155", fg="#e2e8f0")
+        self._last_agv_conn_state = None
         self.btn_connect.configure(text="CONECTAR AL BROKER", bg="#0284c7")
         self._log("Desconectado del broker MQTT.", "MQTT")
 
@@ -581,60 +674,180 @@ class VDA5050HMIApp:
             self.ui_queue.put(("LOG", (f"Error parseando JSON en {msg.topic}: {e}", "ERROR")))
 
     # =========================================================
-    # ENVÍO DE COMANDOS DE PLATAFORMA (instantActions)
+    # ENVÍO DE COMANDOS VDA 5050 (instantActions / order)
     # =========================================================
+    def _build_vda5050_header(self) -> dict:
+        """Construye la cabecera estándar VDA 5050 e incrementa headerId."""
+        now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+        header = {
+            "headerId": self.header_id_counter,
+            "timestamp": now_iso,
+            "version": "2.0.0",
+            "manufacturer": self.var_manufacturer.get().strip() or "RobotManufacturer",
+            "serialNumber": self.var_serial.get().strip() or "AGV-001",
+        }
+        self.header_id_counter += 1
+        return header
+
+    def _publish_vda5050(self, subtopic: str, payload: dict, log_summary: str) -> bool:
+        """Publica un payload JSON VDA 5050 en el subtópico indicado."""
+        if not self.connected or not self.client:
+            messagebox.showwarning(
+                "Sin conexión",
+                f"Conéctate primero al broker {self.var_host.get()}:{self.var_port.get()} para enviar comandos al robot.",
+            )
+            return False
+
+        topic = f"{self._get_base_topic()}/{subtopic}"
+        info = self.client.publish(topic, json.dumps(payload), qos=1)
+        if info.rc == mqtt.MQTT_ERR_SUCCESS:
+            self._log(f"TX [{topic}] -> {log_summary}", "TX")
+            return True
+        self._log(f"Fallo al publicar en {topic} (rc={info.rc})", "ERROR")
+        return False
+
+    def _send_instant_action(
+        self,
+        action_type: str,
+        description: str,
+        blocking_type: str = "HARD",
+        params: list | None = None,
+    ) -> bool:
+        """Publica una acción instantánea VDA 5050 en .../instantActions."""
+        action_id = f"{action_type}_{int(time.time())}_{self.header_id_counter}"
+        action = {
+            "actionType": action_type,
+            "actionId": action_id,
+            "blockingType": blocking_type,
+            "actionDescription": description,
+        }
+        if params:
+            action["actionParameters"] = params
+
+        payload = {**self._build_vda5050_header(), "actions": [action]}
+        return self._publish_vda5050("instantActions", payload, f"actionType='{action_type}' (actionId={action_id})")
+
     def send_platform_action(self, direction: str):
         """
         Publica un mensaje VDA 5050 instantActions para elevar ('UP') o bajar ('DOWN')
         la plataforma del robot.
         """
-        if not self.connected or not self.client:
-            messagebox.showwarning(
-                "Sin conexión",
-                "Conéctate primero al broker 10.10.70.180:1883 para enviar comandos al robot.",
-            )
-            return
-
         mode = self.var_action_mode.get()
         if mode == "pick/drop":
             action_type = "pick" if direction == "UP" else "drop"
         else:
             action_type = "liftUp" if direction == "UP" else "liftDown"
 
-        action_id = f"platform_{direction.lower()}_{int(time.time())}"
-        now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
+        desc = f"Comando HMI: {'Elevar' if direction == 'UP' else 'Bajar'} plataforma"
+        self._send_instant_action(action_type, desc, params=[{"key": "direction", "value": direction}])
 
-        payload = {
-            "headerId": self.header_id_counter,
-            "timestamp": now_iso,
-            "version": "2.0.0",
-            "manufacturer": self.var_manufacturer.get().strip() or "RobotManufacturer",
-            "serialNumber": self.var_serial.get().strip() or "AGV-001",
-            "actions": [
-                {
-                    "actionType": action_type,
-                    "actionId": action_id,
+    def _open_order_dialog(self):
+        """Abre un diálogo para enviar una orden VDA 5050 básica (.../order)."""
+        dlg = tk.Toplevel(self.root)
+        dlg.title("Enviar Orden VDA 5050 (.../order)")
+        dlg.configure(bg="#1e293b")
+        dlg.resizable(False, False)
+        dlg.transient(self.root)
+        dlg.grab_set()
+
+        v_order_id = tk.StringVar(value=f"order_{int(time.time())}")
+        v_update_id = tk.StringVar(value="0")
+        v_node_id = tk.StringVar(value="node_1")
+        v_x = tk.StringVar(value=f"{self.robot_x:.2f}")
+        v_y = tk.StringVar(value=f"{self.robot_y:.2f}")
+        v_map = tk.StringVar(value=self.var_map_id.get() or "default_map")
+        v_action = tk.StringVar(value="")
+
+        form = [
+            ("Order ID:", v_order_id),
+            ("Order Update ID:", v_update_id),
+            ("Node ID destino:", v_node_id),
+            ("Coordenada X (m):", v_x),
+            ("Coordenada Y (m):", v_y),
+            ("Map ID:", v_map),
+            ("Acción en nodo (opcional):", v_action),
+        ]
+        for row_idx, (lbl, var) in enumerate(form):
+            tk.Label(dlg, text=lbl, bg="#1e293b", fg="#cbd5e1", font=("Segoe UI", 9)).grid(
+                row=row_idx, column=0, sticky="w", padx=12, pady=5
+            )
+            tk.Entry(dlg, textvariable=var, width=26, bg="#0f172a", fg="#f8fafc", insertbackground="#f8fafc").grid(
+                row=row_idx, column=1, padx=12, pady=5
+            )
+
+        def submit():
+            try:
+                upd_id = int(v_update_id.get())
+                px = float(v_x.get())
+                py = float(v_y.get())
+            except ValueError:
+                messagebox.showerror("Datos inválidos", "Update ID debe ser entero y X/Y números válidos.", parent=dlg)
+                return
+
+            node_actions = []
+            act_type = v_action.get().strip()
+            if act_type:
+                node_actions.append({
+                    "actionType": act_type,
+                    "actionId": f"{act_type}_{int(time.time())}",
                     "blockingType": "HARD",
-                    "actionDescription": f"Comando HMI: {'Elevar' if direction == 'UP' else 'Bajar'} plataforma",
-                    "actionParameters": [
-                        {"key": "direction", "value": direction}
-                    ],
-                }
-            ],
-        }
-        self.header_id_counter += 1
-        topic = f"{self._get_base_topic()}/instantActions"
-        json_str = json.dumps(payload)
+                })
 
-        info = self.client.publish(topic, json_str, qos=1)
-        if info.rc == mqtt.MQTT_ERR_SUCCESS:
-            self._log(f"TX [{topic}] -> actionType='{action_type}' (actionId={action_id})", "TX")
+            payload = {
+                **self._build_vda5050_header(),
+                "orderId": v_order_id.get().strip() or f"order_{int(time.time())}",
+                "orderUpdateId": upd_id,
+                "nodes": [
+                    {
+                        "nodeId": v_node_id.get().strip() or "node_1",
+                        "sequenceId": 0,
+                        "released": True,
+                        "nodePosition": {
+                            "x": px,
+                            "y": py,
+                            "mapId": v_map.get().strip() or "default_map",
+                        },
+                        "actions": node_actions,
+                    }
+                ],
+                "edges": [],
+            }
+            if self._publish_vda5050("order", payload, f"orderId='{payload['orderId']}' -> {payload['nodes'][0]['nodeId']}"):
+                dlg.destroy()
+
+        tk.Button(
+            dlg,
+            text="ENVIAR ORDEN",
+            command=submit,
+            bg="#6d28d9",
+            fg="white",
+            relief="flat",
+            font=("Segoe UI", 9, "bold"),
+            padx=14,
+            pady=6,
+            cursor="hand2",
+        ).grid(row=len(form), column=0, columnspan=2, pady=12)
+
+    # =========================================================
+    # PROCESAMIENTO DE TELEMETRÍA VDA 5050 (/state, /connection)
+    # =========================================================
+    def _update_from_vda5050_connection(self, conn: dict):
+        """Actualiza el badge de estado de conexión del AGV desde .../connection."""
+        state = str(conn.get("connectionState", "DESCONOCIDO")).upper()
+        self.var_agv_conn.set(f"AGV: {state}")
+        if state == "ONLINE":
+            self.lbl_agv_badge.configure(bg="#15803d", fg="#dcfce7")
+        elif state == "CONNECTIONBROKEN":
+            self.lbl_agv_badge.configure(bg="#7f1d1d", fg="#fecaca")
+        elif state == "OFFLINE":
+            self.lbl_agv_badge.configure(bg="#854d0e", fg="#fef08a")
         else:
-            self._log(f"Fallo al publicar en {topic} (rc={info.rc})", "ERROR")
+            self.lbl_agv_badge.configure(bg="#334155", fg="#e2e8f0")
 
-    # =========================================================
-    # PROCESAMIENTO DE TELEMETRÍA VDA 5050 (/state)
-    # =========================================================
+        if state != self._last_agv_conn_state:
+            self._last_agv_conn_state = state
+            self._log(f"Estado conexión AGV (/connection): {state}", "MQTT")
+
     def _update_from_vda5050_state(self, state: dict):
         self.var_last_update.set(f"Último /state: {datetime.now().strftime('%H:%M:%S')}")
 
@@ -679,6 +892,23 @@ class VDA5050HMIApp:
         else:
             self.var_estop.set("OK (NONE)")
 
+        errors = state.get("errors", [])
+        if errors:
+            levels = [str(e.get("errorLevel", "WARNING")).upper() for e in errors]
+            has_fatal = "FATAL" in levels
+            self.var_errors_summary.set(f"{len(errors)} ({'FATAL' if has_fatal else levels[0]})")
+            sig = tuple((e.get("errorType", ""), e.get("errorLevel", ""), e.get("errorDescription", "")) for e in errors)
+            if sig != self._last_error_signature:
+                self._last_error_signature = sig
+                for err in errors:
+                    lvl = str(err.get("errorLevel", "WARNING")).upper()
+                    etype = err.get("errorType", "unknown")
+                    edesc = err.get("errorDescription", "")
+                    self._log(f"AGV Error [{lvl}] {etype}: {edesc}", "ERROR" if lvl == "FATAL" else "WARN")
+        else:
+            self.var_errors_summary.set("Sin errores activos")
+            self._last_error_signature = None
+
         # 3. Ejecución de Órdenes y Acciones
         order_id = state.get("orderId", "")
         self.var_order_id.set(order_id if order_id else "Sin orden activa")
@@ -718,31 +948,48 @@ class VDA5050HMIApp:
                 self.trail_points.pop(0)
             self._draw_radar()
 
+    def _zoom_radar(self, factor: float):
+        self.radar_scale = max(2.0, min(80.0, self.radar_scale * factor))
+        self._draw_radar()
+
+    def _clear_trail(self):
+        self.trail_points.clear()
+        self._draw_radar()
+
     def _draw_radar(self):
         c = self.canvas_map
         c.delete("all")
         w = c.winfo_width() or 300
         h = c.winfo_height() or 140
         cx, cy = w / 2, h / 2
-        scale = 14.0  # píxeles por metro
+        scale = self.radar_scale  # píxeles por metro
 
-        step = int(scale)
-        for gx in range(int(cx % step), w, step):
+        origin_x = self.robot_x if self.var_radar_follow.get() else 0.0
+        origin_y = self.robot_y if self.var_radar_follow.get() else 0.0
+
+        def to_screen(wx: float, wy: float):
+            return cx + (wx - origin_x) * scale, cy - (wy - origin_y) * scale
+
+        step = max(8, int(scale))
+        off_x = int((cx - origin_x * scale) % step)
+        off_y = int((cy + origin_y * scale) % step)
+        for gx in range(off_x, w, step):
             c.create_line(gx, 0, gx, h, fill="#1e293b")
-        for gy in range(int(cy % step), h, step):
+        for gy in range(off_y, h, step):
             c.create_line(0, gy, w, gy, fill="#1e293b")
 
-        c.create_line(0, cy, w, cy, fill="#334155", dash=(3, 3))
-        c.create_line(cx, 0, cx, h, fill="#334155", dash=(3, 3))
+        ox, oy = to_screen(0.0, 0.0)
+        c.create_line(0, oy, w, oy, fill="#334155", dash=(3, 3))
+        c.create_line(ox, 0, ox, h, fill="#334155", dash=(3, 3))
 
         if len(self.trail_points) > 1:
             pts = []
             for px, py in self.trail_points:
-                pts.extend([cx + px * scale, cy - py * scale])
+                sx, sy = to_screen(px, py)
+                pts.extend([sx, sy])
             c.create_line(*pts, fill="#0284c7", width=2)
 
-        rx = cx + self.robot_x * scale
-        ry = cy - self.robot_y * scale
+        rx, ry = to_screen(self.robot_x, self.robot_y)
         r = 8
         c.create_oval(rx - r, ry - r, rx + r, ry + r, fill="#38bdf8", outline="#f8fafc", width=2)
 
@@ -779,6 +1026,8 @@ class VDA5050HMIApp:
                     topic, payload = data
                     if topic.endswith("/state"):
                         self._update_from_vda5050_state(payload)
+                    elif topic.endswith("/connection"):
+                        self._update_from_vda5050_connection(payload)
                 elif event == "LOG":
                     msg, lvl = data
                     self._log(msg, lvl)
